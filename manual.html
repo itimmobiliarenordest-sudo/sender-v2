@@ -51,19 +51,32 @@
             '1': ['🆘','❗','🤬','😡','🙈','🚨','💩']
         };
 
-        async function inviaRecensione() {
+async function inviaRecensione() {
             const isDebug = document.getElementById('debug').checked;
             const nomeAg = document.getElementById('agenzia').value;
             const autore = document.getElementById('nome').value || "Anonimo";
             const stelle = document.getElementById('stelle').value;
-            const data = document.getElementById('data').value || new Date().toISOString().split('T')[0];
-            const testo = document.getElementById('testo').value;
+            
+            // --- LOGICA DATA CORRETTA ---
+            const dataInput = document.getElementById('data').value;
+            let dataFormattata;
+            
+            if (dataInput) {
+                // Converte da YYYY-MM-DD a DD/MM/YYYY
+                const [anno, mese, giorno] = dataInput.split('-');
+                dataFormattata = `${giorno}/${mese}/${anno}`;
+            } else {
+                // Se vuoto, usa la data di oggi
+                dataFormattata = new Date().toLocaleDateString("it-IT");
+            }
+            // ---------------------------
 
+            const testo = document.getElementById('testo').value;
             const emojiList = EMOJIS[stelle] || EMOJIS['3'];
             const emoji = emojiList[Math.floor(Math.random() * emojiList.length)];
             const starStr = '⭐'.repeat(stelle);
 
-            const msg = `${isDebug ? "⚠️ [TEST] " : ""}${emoji} *Nuova recensione per ${nomeAg}:*\n\n👤 *${autore}*\n📅 ${data}\n${starStr}\n\n_${testo || "(Nessun testo)"}_`;
+            const msg = `${isDebug ? "⚠️ [TEST] " : ""}${emoji} *Nuova recensione per ${nomeAg}:*\n\n👤 *${autore}*\n📅 ${dataFormattata}\n${starStr}\n\n_${testo || "(Nessun testo)"}_`;
 
             const chatId = isDebug ? CHAT_ID_DEBUG : CHAT_ID_UFFICIALE;
 
