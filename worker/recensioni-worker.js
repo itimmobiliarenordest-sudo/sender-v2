@@ -1,0 +1,239 @@
+/**
+ * Worker "recensioni-gabetti" (Cloudflare Workers)
+ *
+ * Ogni 30 minuti legge le nuove recensioni Google delle schede Gabetti
+ * (Google Business Profile API) e le pubblica nel gruppo Telegram.
+ * Espone anche /manual per il form manuale (manual.html) come piano B.
+ *
+ * Collegamenti da configurare nel pannello Cloudflare (vedi worker/ISTRUZIONI.md):
+ *   KV namespace:  STATO
+ *   Secrets:       BOT_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_KEY
+ *   Variabili:     CHAT_ID (gruppo), CHAT_ID_DEBUG (chat di prova)
+ *   Cron trigger:  *\/30 * * * *
+ */
+
+// Schede da controllare: si confronta il nome della scheda Google con queste parole.
+const SEDI = ["Portogruaro", "San Vito", "Pordenone", "Udine"];
+
+const EMOJIS = {
+  5: ["🥳", "💪", "👏", "🦾", "🤟", "🤩", "🎉", "📈", "🎇", "🎆", "💣", "💥", "🥇", "🆒"],
+  4: ["👍", "💪", "👏", "🦾", "🤟", "🤩", "🧨", "🥈"],
+  3: ["😯", "🫤", "🤔", "🥉"],
+  2: ["📉", "😠", "👿", "☔", "🙈", "💩"],
+  1: ["🆘", "❗", "🤬", "😡", "🙈", "🚨", "💩"],
+};
+const STELLE = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
+const SCOPE = "https://www.googleapis.com/auth/business.manage";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type",
+};
+
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data, null, 2), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8", ...CORS },
+  });
+
+const esc = (s) =>
+  String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function componiMessaggio({ agenzia, autore, stelle, data, testo, test }) {
+  const n = Math.min(5, Math.max(1, parseInt(stelle, 10) || 3));
+  const lista = EMOJIS[n];
+  const emoji = lista[Math.floor(Math.random() * lista.length)];
+  return (
+    `${test ? "⚠️ [TEST] " : ""}${emoji} <b>Nuova recensione per ${esc(agenzia)}:</b>\n\n` +
+    `👤 <b>${esc(autore || "Anonimo")}</b>\n📅 ${esc(data)}\n${"⭐".repeat(n)}\n\n` +
+    `<i>${esc(testo || "(Nessun testo)")}</i>`
+  );
+}
+
+async function inviaTelegram(env, testo, test = false) {
+  const chatId = test ? env.CHAT_ID_DEBUG : (await env.STATO.get("chat_id")) || env.CHAT_ID;
+  const invia = (id) =>
+    fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chat_id: id, text: testo, parse_mode: "HTML" }),
+    }).then((r) => r.json());
+
+  let r = await invia(chatId);
+  // Se il gruppo è diventato "supergruppo" Telegram comunica il nuovo ID: lo salviamo e riproviamo.
+  const nuovo = r?.parameters?.migrate_to_chat_id;
+  if (!r.ok && nuovo && !test) {
+    await env.STATO.put("chat_id", String(nuovo));
+    r = await invia(nuovo);
+  }
+  if (!r.ok) throw new Error(`Telegram: ${r.description || "errore"}`);
+  return r;
+}
+
+// ---------- Google ----------
+
+async function tokenGoogle(env) {
+  const refresh = await env.STATO.get("google_refresh_token");
+  if (!refresh) throw new Error("Account Google non collegato: apri /collega-google?key=...");
+  const r = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      refresh_token: refresh,
+      grant_type: "refresh_token",
+    }),
+  }).then((x) => x.json());
+  if (!r.access_token) throw new Error(`Google token: ${JSON.stringify(r)}`);
+  return r.access_token;
+}
+
+async function gget(url, token) {
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+  const d = await r.json();
+  if (!r.ok) throw new Error(`Google ${r.status}: ${JSON.stringify(d.error || d)}`);
+  return d;
+}
+
+// Trova le schede (account + location) che corrispondono alle SEDI.
+async function trovaSchede(token) {
+  const out = [];
+  const acc = await gget("https://mybusinessaccountmanagement.googleapis.com/v1/accounts", token);
+  for (const a of acc.accounts || []) {
+    let pageToken = "";
+    do {
+      const d = await gget(
+        `https://mybusinessbusinessinformation.googleapis.com/v1/${a.name}/locations` +
+          `?readMask=name,title&pageSize=100${pageToken ? `&pageToken=${pageToken}` : ""}`,
+        token
+      );
+      for (const l of d.locations || []) {
+        const sede = SEDI.find((s) => (l.title || "").toLowerCase().includes(s.toLowerCase()));
+        if (sede) out.push({ account: a.name, location: l.name, titolo: l.title, sede });
+      }
+      pageToken = d.nextPageToken || "";
+    } while (pageToken);
+  }
+  return out;
+}
+
+async function controllaRecensioni(env) {
+  const token = await tokenGoogle(env);
+  const schede = await trovaSchede(token);
+  const report = [];
+
+  for (const s of schede) {
+    const chiave = `ultima:${s.location}`;
+    const ultima = await env.STATO.get(chiave); // createTime ISO dell'ultima recensione già vista
+    const d = await gget(
+      `https://mybusiness.googleapis.com/v4/${s.account}/${s.location}/reviews?pageSize=50&orderBy=updateTime%20desc`,
+      token
+    );
+    const recensioni = (d.reviews || []).sort((x, y) => x.createTime.localeCompare(y.createTime));
+    const nuove = ultima ? recensioni.filter((r) => r.createTime > ultima) : [];
+
+    for (const r of nuove) {
+      await inviaTelegram(
+        env,
+        componiMessaggio({
+          agenzia: `Gabetti ${s.sede}`,
+          autore: r.reviewer?.displayName,
+          stelle: STELLE[r.starRating],
+          data: new Date(r.createTime).toLocaleDateString("it-IT", { timeZone: "Europe/Rome" }),
+          testo: (r.comment || "").replace(/\(Translated by Google\)[\s\S]*$/, "").trim(),
+        })
+      );
+    }
+    // Prima esecuzione: segna solo il punto di partenza, senza ripubblicare le vecchie recensioni.
+    const piuRecente = recensioni.length ? recensioni[recensioni.length - 1].createTime : null;
+    if (piuRecente && (!ultima || piuRecente > ultima)) await env.STATO.put(chiave, piuRecente);
+    report.push({ scheda: s.titolo, nuove_inviate: nuove.length, prima_esecuzione: !ultima });
+  }
+  return { schede_trovate: schede.length, dettaglio: report };
+}
+
+// ---------- HTTP ----------
+
+export default {
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(
+      controllaRecensioni(env).catch((e) => inviaTelegram(env, `⚠️ Bot recensioni: ${esc(e.message)}`, true).catch(() => {}))
+    );
+  },
+
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.method === "OPTIONS") return new Response(null, { headers: CORS });
+    const admin = url.searchParams.get("key") === env.ADMIN_KEY && !!env.ADMIN_KEY;
+    const redirectUri = `${url.origin}/google-callback`;
+
+    try {
+      // Form manuale (manual.html)
+      if (url.pathname === "/manual" && request.method === "POST") {
+        const b = await request.json();
+        await inviaTelegram(env, componiMessaggio(b), !!b.test);
+        return json({ ok: true });
+      }
+
+      // 1) Collegamento una tantum dell'account Google proprietario delle schede
+      if (url.pathname === "/collega-google") {
+        if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
+        const state = crypto.randomUUID();
+        await env.STATO.put("oauth_state", state, { expirationTtl: 600 });
+        const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+        auth.search = new URLSearchParams({
+          client_id: env.GOOGLE_CLIENT_ID,
+          redirect_uri: redirectUri,
+          response_type: "code",
+          scope: SCOPE,
+          access_type: "offline",
+          prompt: "consent",
+          state,
+        });
+        return Response.redirect(auth.toString(), 302);
+      }
+
+      if (url.pathname === "/google-callback") {
+        const state = await env.STATO.get("oauth_state");
+        if (!state || url.searchParams.get("state") !== state) return json({ errore: "sessione scaduta, riprova" }, 400);
+        const r = await fetch("https://oauth2.googleapis.com/token", {
+          method: "POST",
+          body: new URLSearchParams({
+            code: url.searchParams.get("code") || "",
+            client_id: env.GOOGLE_CLIENT_ID,
+            client_secret: env.GOOGLE_CLIENT_SECRET,
+            redirect_uri: redirectUri,
+            grant_type: "authorization_code",
+          }),
+        }).then((x) => x.json());
+        if (!r.refresh_token) return json({ errore: "Google non ha restituito il refresh token", dettaglio: r }, 400);
+        await env.STATO.put("google_refresh_token", r.refresh_token);
+        await env.STATO.delete("oauth_state");
+        return new Response("✅ Account Google collegato. Puoi chiudere questa pagina.", {
+          headers: { "Content-Type": "text/plain; charset=utf-8" },
+        });
+      }
+
+      // 2) Verifiche (solo con chiave)
+      if (url.pathname === "/prova-telegram") {
+        if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
+        const gruppo = url.searchParams.get("gruppo") === "1";
+        await inviaTelegram(env, "✅ Prova bot recensioni: funziona.", !gruppo);
+        return json({ ok: true, inviato_a: gruppo ? "gruppo" : "chat di prova" });
+      }
+      if (url.pathname === "/schede") {
+        if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
+        return json(await trovaSchede(await tokenGoogle(env)));
+      }
+      if (url.pathname === "/controlla") {
+        if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
+        return json(await controllaRecensioni(env));
+      }
+
+      return json({ ok: true, servizio: "recensioni-gabetti" });
+    } catch (e) {
+      return json({ errore: e.message }, 500);
+    }
+  },
+};
