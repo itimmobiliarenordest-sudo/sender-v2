@@ -24,11 +24,14 @@ Serve l'account Google che è **proprietario o gestore** delle schede.
    Per controllare: in Cloud Console cerca "Google My Business API" → **Quote**.
    0 richieste/minuto = non ancora approvato; 300 = approvato.
 
-## B. Nuovo token del bot Telegram
+## B. Nuovo bot Telegram
 
-1. Su Telegram apri **@BotFather** → `/mybots` → scegli il bot → **API Token** →
-   **Revoke current token**. Copia il nuovo token.
-2. **Non incollarlo in nessuna pagina HTML e non mandarlo in chat.** Va solo nel passo C.4.
+1. Su Telegram apri **@BotFather** → `/newbot` → scegli un nome (es. "Recensioni Gabetti")
+   e un nome utente che finisca con `bot`. BotFather ti dà il **token**: copialo.
+   **Non incollarlo in nessuna pagina HTML e non mandarlo in chat.** Va solo nel passo C.4.
+2. Apri il gruppo delle recensioni → nome del gruppo → **Aggiungi membri** → cerca il bot → aggiungilo
+   (meglio come amministratore). Poi scrivi un messaggio qualsiasi nel gruppo.
+3. Apri la chat privata col bot e premi **Avvia** (`/start`): servirà per i messaggi di prova.
 
 ## C. Creare il servizio su Cloudflare
 
@@ -45,13 +48,17 @@ Usa lo stesso account Cloudflare del Worker `telegram-gabetti-bot`.
    |---|---|---|
    | `BOT_TOKEN` | Secret | il nuovo token del passo B |
    | `ADMIN_KEY` | Secret | una parola lunga inventata da te (serve per le pagine di verifica) |
-   | `CHAT_ID` | Text | `-489618185` (il gruppo attuale; se Telegram l'ha cambiato il servizio si aggiorna da solo) |
-   | `CHAT_ID_DEBUG` | Text | `164082291` (chat di prova) |
+   | `CHAT_ID` | Text | ID del gruppo, dal passo C.6 |
+   | `CHAT_ID_DEBUG` | Text | ID della tua chat privata col bot, dal passo C.6 |
    | `GOOGLE_CLIENT_ID` | Secret | dal passo D |
    | `GOOGLE_CLIENT_SECRET` | Secret | dal passo D |
 
 5. **Settings → Trigger events → Add → Cron trigger** → `*/30 * * * *`.
-6. Verifica Telegram: apri
+6. Trova gli ID delle chat: dopo aver salvato `BOT_TOKEN` e `ADMIN_KEY`, apri
+   `https://recensioni-gabetti.it-immobiliarenordest.workers.dev/trova-chat?key=LA_TUA_ADMIN_KEY`.
+   Vedrai un elenco: il gruppo (tipo `group` o `supergroup`, numero che inizia con `-`) va in `CHAT_ID`,
+   la tua chat privata (tipo `private`) va in `CHAT_ID_DEBUG`. Salva.
+7. Verifica Telegram: apri
    `https://recensioni-gabetti.it-immobiliarenordest.workers.dev/prova-telegram?key=LA_TUA_ADMIN_KEY`
    → deve arrivare un messaggio di prova nella chat di prova. Aggiungendo `&gruppo=1`
    arriva nel gruppo.

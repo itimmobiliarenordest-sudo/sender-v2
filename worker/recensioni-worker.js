@@ -222,6 +222,17 @@ export default {
         await inviaTelegram(env, "✅ Prova bot recensioni: funziona.", !gruppo);
         return json({ ok: true, inviato_a: gruppo ? "gruppo" : "chat di prova" });
       }
+      if (url.pathname === "/trova-chat") {
+        if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
+        const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getUpdates?allowed_updates=${encodeURIComponent('["message","my_chat_member"]')}`).then((x) => x.json());
+        if (!r.ok) return json({ errore: `Telegram: ${r.description}` }, 500);
+        const chat = {};
+        for (const u of r.result || []) {
+          const c = (u.message || u.my_chat_member || {}).chat;
+          if (c) chat[c.id] = { chat_id: String(c.id), nome: c.title || [c.first_name, c.last_name].filter(Boolean).join(" "), tipo: c.type };
+        }
+        return json({ chat_trovate: Object.values(chat), nota: "Se la lista è vuota: aggiungi il bot al gruppo, scrivi un messaggio nel gruppo e /start al bot in privato, poi ricarica." });
+      }
       if (url.pathname === "/schede") {
         if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
         return json(await trovaSchede(await tokenGoogle(env)));
