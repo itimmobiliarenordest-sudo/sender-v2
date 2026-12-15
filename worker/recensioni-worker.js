@@ -158,7 +158,18 @@ async function controllaRecensioni(env) {
 export default {
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(
-      controllaRecensioni(env).catch((e) => inviaTelegram(env, `⚠️ Bot recensioni: ${esc(e.message)}`, true).catch(() => {}))
+      (async () => {
+        // Finché l'account Google non è collegato non fa nulla (nessun avviso).
+        if (!(await env.RECENSIONI_STORICO.get("google_refresh_token"))) return;
+        try {
+          await controllaRecensioni(env);
+        } catch (e) {
+          // Avvisa nella chat di prova al massimo una volta ogni 6 ore.
+          if (await env.RECENSIONI_STORICO.get("avviso_inviato")) return;
+          await env.RECENSIONI_STORICO.put("avviso_inviato", "1", { expirationTtl: 6 * 3600 });
+          await inviaTelegram(env, `⚠️ Bot recensioni: ${esc(e.message)}`, true).catch(() => {});
+        }
+      })()
     );
   },
 
