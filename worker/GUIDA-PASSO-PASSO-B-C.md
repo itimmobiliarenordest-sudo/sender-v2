@@ -93,7 +93,7 @@ Usa lo **stesso account Cloudflare** del servizio annunci già esistente
 6. Torna indietro con la freccia in alto a sinistra (accanto al nome del Worker).
 
 ✅ **Ha funzionato se:** aprendo l'indirizzo `https://recensioni.it-immobiliarenordest.workers.dev`
-ora vedi `"servizio": "recensioni-gabetti"` invece di Hello World.
+ora vedi `"servizio": "recensioni"`.
 
 ### C3. Creare il "magazzino" dove il servizio si ricorda le recensioni già inviate (KV)
 
