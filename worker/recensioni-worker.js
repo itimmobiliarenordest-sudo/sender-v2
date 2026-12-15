@@ -224,14 +224,24 @@ export default {
       }
       if (url.pathname === "/trova-chat") {
         if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
-        const r = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getUpdates?allowed_updates=${encodeURIComponent('["message","my_chat_member"]')}`).then((x) => x.json());
-        if (!r.ok) return json({ errore: `Telegram: ${r.description}` }, 500);
+        const tg = (m) => fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${m}`).then((x) => x.json());
+        const me = await tg("getMe");
+        if (!me.ok) return json({ errore: `Telegram: ${me.description}` }, 500);
+        const hook = await tg("getWebhookInfo");
+        const r = await tg("getUpdates");
         const chat = {};
         for (const u of r.result || []) {
-          const c = (u.message || u.my_chat_member || {}).chat;
+          const c = (u.message || u.my_chat_member || u.edited_message || u.channel_post || {}).chat;
           if (c) chat[c.id] = { chat_id: String(c.id), nome: c.title || [c.first_name, c.last_name].filter(Boolean).join(" "), tipo: c.type };
         }
-        return json({ chat_trovate: Object.values(chat), nota: "Se la lista è vuota: aggiungi il bot al gruppo, scrivi un messaggio nel gruppo e /start al bot in privato, poi ricarica." });
+        return json({
+          bot_collegato: "@" + me.result.username,
+          webhook_attivo: hook.result?.url || "nessuno",
+          aggiornamenti_ricevuti: (r.result || []).length,
+          errore_getUpdates: r.ok ? undefined : r.description,
+          chat_trovate: Object.values(chat),
+          nota: "Se la lista è vuota: scrivi 'ciao' al bot qui sopra in privato e un messaggio nel gruppo, poi ricarica.",
+        });
       }
       if (url.pathname === "/schede") {
         if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
