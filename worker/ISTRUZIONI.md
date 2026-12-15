@@ -4,6 +4,8 @@ Il nuovo sistema controlla da solo, ogni 30 minuti, le recensioni Google delle s
 **Portogruaro, San Vito, Pordenone e Udine** e pubblica quelle nuove nel gruppo Telegram.
 Il form manuale (`manual.html`) resta come piano B e passa dallo stesso servizio.
 
+Per le parti B e C c'è una guida più dettagliata, clic per clic: `worker/GUIDA-PASSO-PASSO-B-C.md`.
+
 I passi sono in ordine. La parte A è quella che richiede più tempo (Google deve approvare),
 quindi conviene iniziarla subito.
 
