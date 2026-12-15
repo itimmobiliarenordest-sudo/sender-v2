@@ -39,10 +39,10 @@ Serve l'account Google che è **proprietario o gestore** delle schede.
 
 Usa lo stesso account Cloudflare del Worker `telegram-gabetti-bot`.
 
-1. **Workers & Pages** → **Create** → **Create Worker** → nome: `recensioni-gabetti` → **Deploy**.
+1. **Workers & Pages** → **Create** → **Create Worker** → nome: `recensioni` → **Deploy**.
 2. **Edit code**: cancella tutto, incolla il contenuto di `worker/recensioni-worker.js` → **Deploy**.
 3. **Storage & Databases → KV** → **Create namespace** → nome `recensioni-stato`.
-   Poi nel Worker: **Settings → Bindings → Add → KV namespace**, nome variabile `STATO`,
+   Poi nel Worker: **Settings → Bindings → Add → KV namespace**, nome variabile `RECENSIONI_STORICO`,
    namespace `recensioni-stato`.
 4. **Settings → Variables and Secrets** → aggiungi:
 
@@ -57,11 +57,11 @@ Usa lo stesso account Cloudflare del Worker `telegram-gabetti-bot`.
 
 5. **Settings → Trigger events → Add → Cron trigger** → `*/30 * * * *`.
 6. Trova gli ID delle chat: dopo aver salvato `BOT_TOKEN` e `ADMIN_KEY`, apri
-   `https://recensioni-gabetti.it-immobiliarenordest.workers.dev/trova-chat?key=LA_TUA_ADMIN_KEY`.
+   `https://recensioni.it-immobiliarenordest.workers.dev/trova-chat?key=LA_TUA_ADMIN_KEY`.
    Vedrai un elenco: il gruppo (tipo `group` o `supergroup`, numero che inizia con `-`) va in `CHAT_ID`,
    la tua chat privata (tipo `private`) va in `CHAT_ID_DEBUG`. Salva.
 7. Verifica Telegram: apri
-   `https://recensioni-gabetti.it-immobiliarenordest.workers.dev/prova-telegram?key=LA_TUA_ADMIN_KEY`
+   `https://recensioni.it-immobiliarenordest.workers.dev/prova-telegram?key=LA_TUA_ADMIN_KEY`
    → deve arrivare un messaggio di prova nella chat di prova. Aggiungendo `&gruppo=1`
    arriva nel gruppo.
    Da questo momento **il form manuale funziona di nuovo**.
@@ -75,9 +75,9 @@ Usa lo stesso account Cloudflare del Worker `telegram-gabetti-bot`.
    aggiungi la tua email come utente di test, poi **Pubblica app** (così il collegamento non scade dopo 7 giorni).
 3. **API e servizi → Credenziali → Crea credenziali → ID client OAuth** → tipo
    "Applicazione web" → in **URI di reindirizzamento autorizzati** inserisci
-   `https://recensioni-gabetti.it-immobiliarenordest.workers.dev/google-callback`.
+   `https://recensioni.it-immobiliarenordest.workers.dev/google-callback`.
    Copia **ID client** e **Client secret** nei secret `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` (passo C.4).
-4. Apri `https://recensioni-gabetti.it-immobiliarenordest.workers.dev/collega-google?key=LA_TUA_ADMIN_KEY`,
+4. Apri `https://recensioni.it-immobiliarenordest.workers.dev/collega-google?key=LA_TUA_ADMIN_KEY`,
    accedi con l'account proprietario delle schede e accetta. Deve comparire "✅ Account Google collegato".
 5. Controllo schede: `.../schede?key=LA_TUA_ADMIN_KEY` deve elencare le 4 sedi.
 6. Prima esecuzione: `.../controlla?key=LA_TUA_ADMIN_KEY`. La prima volta **non pubblica nulla**:

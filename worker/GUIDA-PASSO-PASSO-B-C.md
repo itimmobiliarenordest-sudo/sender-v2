@@ -67,15 +67,17 @@ Usa lo **stesso account Cloudflare** del servizio annunci già esistente
 
 ### C1. Creare il servizio (Worker)
 
+> **Aggiornamento:** riutilizziamo il Worker `recensioni` che esiste già (e il suo magazzino KV `RECENSIONI_STORICO`). Salta C1 e C3: parti da C2 aprendo il Worker `recensioni`.
+
 1. Vai su https://dash.cloudflare.com e accedi.
 2. Nel menu a sinistra apri **Compute (Workers)** → **Workers & Pages**.
    Dovresti vedere nell'elenco `telegram-gabetti-bot`: sei nel posto giusto.
 3. Premi il pulsante blu **Create** (o **Create application**).
 4. Scegli **Start with Hello World!** (oppure scheda **Workers** → **Create Worker**).
-5. Nel campo del nome scrivi esattamente: `recensioni-gabetti`
+5. Nel campo del nome scrivi esattamente: `recensioni`
 6. Premi **Deploy**.
 7. Compare la pagina "Congratulations" con un indirizzo tipo
-   `recensioni-gabetti.it-immobiliarenordest.workers.dev`.
+   `recensioni.it-immobiliarenordest.workers.dev`.
 
 ✅ **Ha funzionato se:** aprendo quell'indirizzo vedi la scritta `Hello World!`.
 
@@ -83,14 +85,14 @@ Usa lo **stesso account Cloudflare** del servizio annunci già esistente
 
 1. Apri il file **recensioni-worker.js** che ti ho allegato nel progetto
    (o dalla PR su GitHub: cartella `worker`). Seleziona tutto (**Ctrl+A** / **Cmd+A**) e copia (**Ctrl+C** / **Cmd+C**).
-2. Torna su Cloudflare, nella pagina del Worker `recensioni-gabetti`, premi **Edit code**
+2. Torna su Cloudflare, nella pagina del Worker `recensioni`, premi **Edit code**
    (in alto a destra, icona `</>`).
 3. Si apre un editor con a sinistra il file `worker.js` e al centro poche righe di codice.
 4. Clicca dentro il codice al centro, **Ctrl+A** per selezionare tutto, poi **Ctrl+V** per incollare.
 5. Premi **Deploy** in alto a destra e conferma se lo chiede.
 6. Torna indietro con la freccia in alto a sinistra (accanto al nome del Worker).
 
-✅ **Ha funzionato se:** aprendo l'indirizzo `https://recensioni-gabetti.it-immobiliarenordest.workers.dev`
+✅ **Ha funzionato se:** aprendo l'indirizzo `https://recensioni.it-immobiliarenordest.workers.dev`
 ora vedi `"servizio": "recensioni-gabetti"` invece di Hello World.
 
 ### C3. Creare il "magazzino" dove il servizio si ricorda le recensioni già inviate (KV)
@@ -98,20 +100,20 @@ ora vedi `"servizio": "recensioni-gabetti"` invece di Hello World.
 1. Nel menu a sinistra apri **Storage & Databases** → **Workers KV**.
 2. Premi **Create instance** (o **Create namespace**).
 3. Nome: `recensioni-stato` → **Create**.
-4. Torna in **Workers & Pages** → clicca su `recensioni-gabetti`.
+4. Torna in **Workers & Pages** → clicca su `recensioni`.
 5. Apri la scheda **Bindings** (o **Settings → Bindings**) → **Add binding**.
 6. Scegli **KV namespace** → **Add binding**.
-7. **Variable name**: scrivi esattamente `STATO` (maiuscolo).
+7. **Variable name**: `RECENSIONI_STORICO` (maiuscolo).
    **KV namespace**: scegli `recensioni-stato` dal menu.
 8. Premi **Add binding** (o **Deploy**).
 
-✅ **Ha funzionato se:** in Bindings compare una riga `STATO` → `recensioni-stato`.
+✅ **Ha funzionato se:** in Bindings compare una riga `RECENSIONI_STORICO`.
 
 ### C4. Inserire token e parola segreta
 
 1. Inventa una **parola segreta** lunga, solo lettere e numeri, senza spazi
    (es. `GabettiRecensioni2026xQ7`). Scrivila nel blocco note.
-2. Nel Worker `recensioni-gabetti` vai su **Settings** → sezione **Variables and Secrets** → **Add**.
+2. Nel Worker `recensioni` vai su **Settings** → sezione **Variables and Secrets** → **Add**.
 3. Compila così e poi premi **Deploy** (o **Save**):
    - **Type**: `Secret` — **Variable name**: `BOT_TOKEN` — **Value**: il token dal blocco note (B1).
 4. Di nuovo **Add**, e poi **Deploy**:
@@ -134,7 +136,7 @@ Attenzione a scrivere i nomi **esattamente così**, maiuscole e trattino basso c
 
 1. Nel browser apri questo indirizzo, **sostituendo LA_TUA_PAROLA** con la parola segreta di C4:
 
-   `https://recensioni-gabetti.it-immobiliarenordest.workers.dev/trova-chat?key=LA_TUA_PAROLA`
+   `https://recensioni.it-immobiliarenordest.workers.dev/trova-chat?key=LA_TUA_PAROLA`
 
 2. Vedrai un testo con un elenco `chat_trovate`. Per ognuna ci sono `chat_id`, `nome`, `tipo`.
    - Quella con **tipo `group` o `supergroup`** e il nome del vostro gruppo: copia il suo
@@ -152,12 +154,12 @@ Attenzione a scrivere i nomi **esattamente così**, maiuscole e trattino basso c
 
 1. Apri (sempre con la tua parola al posto di LA_TUA_PAROLA):
 
-   `https://recensioni-gabetti.it-immobiliarenordest.workers.dev/prova-telegram?key=LA_TUA_PAROLA`
+   `https://recensioni.it-immobiliarenordest.workers.dev/prova-telegram?key=LA_TUA_PAROLA`
 
    → nella **chat privata col bot** deve arrivare "✅ Prova bot recensioni: funziona."
 2. Poi apri lo stesso indirizzo aggiungendo in fondo `&gruppo=1`:
 
-   `https://recensioni-gabetti.it-immobiliarenordest.workers.dev/prova-telegram?key=LA_TUA_PAROLA&gruppo=1`
+   `https://recensioni.it-immobiliarenordest.workers.dev/prova-telegram?key=LA_TUA_PAROLA&gruppo=1`
 
    → lo stesso messaggio deve arrivare **nel gruppo**.
 
@@ -172,4 +174,4 @@ alla parte D (collegare Google, ultimo passo).
 | `Telegram: Unauthorized` | token sbagliato | rifai C4 incollando di nuovo il token di B1 |
 | `Telegram: chat not found` | numero chat sbagliato o bot non nel gruppo | rifai B2 e C6 |
 | `Telegram: Forbidden: bot can't initiate conversation` | non hai premuto Avvia col bot | rifai B3 |
-| `Cannot read properties of undefined (reading 'get')` | manca il collegamento KV | rifai C3, nome `STATO` |
+| `Cannot read properties of undefined (reading 'get')` | manca il collegamento KV | rifai C3, nome `RECENSIONI_STORICO` |

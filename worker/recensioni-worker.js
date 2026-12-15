@@ -1,12 +1,12 @@
 /**
- * Worker "recensioni-gabetti" (Cloudflare Workers)
+ * Worker "recensioni" (Cloudflare Workers)
  *
  * Ogni 30 minuti legge le nuove recensioni Google delle schede Gabetti
  * (Google Business Profile API) e le pubblica nel gruppo Telegram.
  * Espone anche /manual per il form manuale (manual.html) come piano B.
  *
  * Collegamenti da configurare nel pannello Cloudflare (vedi worker/ISTRUZIONI.md):
- *   KV namespace:  STATO
+ *   KV namespace:  RECENSIONI_STORICO (già esistente)
  *   Secrets:       BOT_TOKEN, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ADMIN_KEY
  *   Variabili:     CHAT_ID (gruppo), CHAT_ID_DEBUG (chat di prova)
  *   Cron trigger:  *\/30 * * * *
@@ -52,7 +52,7 @@ function componiMessaggio({ agenzia, autore, stelle, data, testo, test }) {
 }
 
 async function inviaTelegram(env, testo, test = false) {
-  const chatId = test ? env.CHAT_ID_DEBUG : (await env.STATO.get("chat_id")) || env.CHAT_ID;
+  const chatId = test ? env.CHAT_ID_DEBUG : (await env.RECENSIONI_STORICO.get("chat_id")) || env.CHAT_ID;
   const invia = (id) =>
     fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
       method: "POST",
@@ -64,7 +64,7 @@ async function inviaTelegram(env, testo, test = false) {
   // Se il gruppo è diventato "supergruppo" Telegram comunica il nuovo ID: lo salviamo e riproviamo.
   const nuovo = r?.parameters?.migrate_to_chat_id;
   if (!r.ok && nuovo && !test) {
-    await env.STATO.put("chat_id", String(nuovo));
+    await env.RECENSIONI_STORICO.put("chat_id", String(nuovo));
     r = await invia(nuovo);
   }
   if (!r.ok) throw new Error(`Telegram: ${r.description || "errore"}`);
@@ -74,7 +74,7 @@ async function inviaTelegram(env, testo, test = false) {
 // ---------- Google ----------
 
 async function tokenGoogle(env) {
-  const refresh = await env.STATO.get("google_refresh_token");
+  const refresh = await env.RECENSIONI_STORICO.get("google_refresh_token");
   if (!refresh) throw new Error("Account Google non collegato: apri /collega-google?key=...");
   const r = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
@@ -125,7 +125,7 @@ async function controllaRecensioni(env) {
 
   for (const s of schede) {
     const chiave = `ultima:${s.location}`;
-    const ultima = await env.STATO.get(chiave); // createTime ISO dell'ultima recensione già vista
+    const ultima = await env.RECENSIONI_STORICO.get(chiave); // createTime ISO dell'ultima recensione già vista
     const d = await gget(
       `https://mybusiness.googleapis.com/v4/${s.account}/${s.location}/reviews?pageSize=50&orderBy=updateTime%20desc`,
       token
@@ -147,7 +147,7 @@ async function controllaRecensioni(env) {
     }
     // Prima esecuzione: segna solo il punto di partenza, senza ripubblicare le vecchie recensioni.
     const piuRecente = recensioni.length ? recensioni[recensioni.length - 1].createTime : null;
-    if (piuRecente && (!ultima || piuRecente > ultima)) await env.STATO.put(chiave, piuRecente);
+    if (piuRecente && (!ultima || piuRecente > ultima)) await env.RECENSIONI_STORICO.put(chiave, piuRecente);
     report.push({ scheda: s.titolo, nuove_inviate: nuove.length, prima_esecuzione: !ultima });
   }
   return { schede_trovate: schede.length, dettaglio: report };
@@ -180,7 +180,7 @@ export default {
       if (url.pathname === "/collega-google") {
         if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
         const state = crypto.randomUUID();
-        await env.STATO.put("oauth_state", state, { expirationTtl: 600 });
+        await env.RECENSIONI_STORICO.put("oauth_state", state, { expirationTtl: 600 });
         const auth = new URL("https://accounts.google.com/o/oauth2/v2/auth");
         auth.search = new URLSearchParams({
           client_id: env.GOOGLE_CLIENT_ID,
@@ -195,7 +195,7 @@ export default {
       }
 
       if (url.pathname === "/google-callback") {
-        const state = await env.STATO.get("oauth_state");
+        const state = await env.RECENSIONI_STORICO.get("oauth_state");
         if (!state || url.searchParams.get("state") !== state) return json({ errore: "sessione scaduta, riprova" }, 400);
         const r = await fetch("https://oauth2.googleapis.com/token", {
           method: "POST",
@@ -208,8 +208,8 @@ export default {
           }),
         }).then((x) => x.json());
         if (!r.refresh_token) return json({ errore: "Google non ha restituito il refresh token", dettaglio: r }, 400);
-        await env.STATO.put("google_refresh_token", r.refresh_token);
-        await env.STATO.delete("oauth_state");
+        await env.RECENSIONI_STORICO.put("google_refresh_token", r.refresh_token);
+        await env.RECENSIONI_STORICO.delete("oauth_state");
         return new Response("✅ Account Google collegato. Puoi chiudere questa pagina.", {
           headers: { "Content-Type": "text/plain; charset=utf-8" },
         });
@@ -242,7 +242,7 @@ export default {
         return json(await controllaRecensioni(env));
       }
 
-      return json({ ok: true, servizio: "recensioni-gabetti" });
+      return json({ ok: true, servizio: "recensioni" });
     } catch (e) {
       return json({ errore: e.message }, 500);
     }
