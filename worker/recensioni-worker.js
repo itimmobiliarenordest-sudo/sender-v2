@@ -89,11 +89,18 @@ async function tokenGoogle(env) {
   return r.access_token;
 }
 
+// Chiamata a Google con 3 tentativi se Google è momentaneamente non disponibile (errori 5xx o 429).
 async function gget(url, token) {
-  const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-  const d = await r.json();
-  if (!r.ok) throw new Error(`Google ${r.status}: ${JSON.stringify(d.error || d)}`);
-  return d;
+  let ultimoErrore;
+  for (let tentativo = 1; tentativo <= 3; tentativo++) {
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) return d;
+    ultimoErrore = new Error(`Google ${r.status}: ${JSON.stringify(d.error || d)}`);
+    if (r.status < 500 && r.status !== 429) throw ultimoErrore;
+    await new Promise((ok) => setTimeout(ok, 2000 * tentativo));
+  }
+  throw ultimoErrore;
 }
 
 // Trova le schede (account + location) che corrispondono alle SEDI.
@@ -119,37 +126,68 @@ async function trovaSchede(token) {
 }
 
 async function controllaRecensioni(env) {
+  const KV = env.RECENSIONI_STORICO;
   const token = await tokenGoogle(env);
-  const schede = await trovaSchede(token);
+  // L'elenco delle sedi cambia di rado: lo si tiene in memoria per 24 ore.
+  let schede = JSON.parse((await KV.get("schede_cache")) || "null");
+  if (!schede || !schede.length) {
+    schede = await trovaSchede(token);
+    await KV.put("schede_cache", JSON.stringify(schede), { expirationTtl: 24 * 3600 });
+  }
   const report = [];
+  const errori = [];
 
   for (const s of schede) {
-    const chiave = `ultima:${s.location}`;
-    const ultima = await env.RECENSIONI_STORICO.get(chiave); // createTime ISO dell'ultima recensione già vista
-    const d = await gget(
-      `https://mybusiness.googleapis.com/v4/${s.account}/${s.location}/reviews?pageSize=50&orderBy=updateTime%20desc`,
-      token
-    );
-    const recensioni = (d.reviews || []).sort((x, y) => x.createTime.localeCompare(y.createTime));
-    const nuove = ultima ? recensioni.filter((r) => r.createTime > ultima) : [];
-
-    for (const r of nuove) {
-      await inviaTelegram(
-        env,
-        componiMessaggio({
-          agenzia: `Gabetti ${s.sede}`,
-          autore: r.reviewer?.displayName,
-          stelle: STELLE[r.starRating],
-          data: new Date(r.createTime).toLocaleDateString("it-IT", { timeZone: "Europe/Rome" }),
-          testo: (r.comment || "").replace(/\(Translated by Google\)[\s\S]*$/, "").trim(),
-        })
+    try {
+      const d = await gget(
+        `https://mybusiness.googleapis.com/v4/${s.account}/${s.location}/reviews?pageSize=50&orderBy=updateTime%20desc`,
+        token
       );
+      const recensioni = (d.reviews || []).sort((x, y) => x.createTime.localeCompare(y.createTime));
+
+      // Si ricordano gli ID delle recensioni già viste (non solo la data): così una recensione
+      // che Google mostra in ritardo, con una data precedente, viene comunque pubblicata.
+      const chiaveVisti = `visti:${s.location}`;
+      let visti = JSON.parse((await KV.get(chiaveVisti)) || "null");
+      const primaVolta = !visti;
+      if (primaVolta) {
+        const ultima = await KV.get(`ultima:${s.location}`); // dato della versione precedente
+        visti = recensioni.filter((r) => !ultima || r.createTime <= ultima).map((r) => r.reviewId);
+      }
+      const giaVisti = new Set(visti);
+      const nuove = recensioni.filter((r) => !giaVisti.has(r.reviewId));
+
+      for (const r of nuove) {
+        await inviaTelegram(
+          env,
+          componiMessaggio({
+            agenzia: `Gabetti ${s.sede}`,
+            autore: r.reviewer?.displayName,
+            stelle: STELLE[r.starRating],
+            data: new Date(r.createTime).toLocaleDateString("it-IT", { timeZone: "Europe/Rome" }),
+            testo: (r.comment || "").replace(/\(Translated by Google\)[\s\S]*$/, "").trim(),
+          })
+        );
+        visti.push(r.reviewId);
+        await KV.put(chiaveVisti, JSON.stringify(visti.slice(-300)));
+      }
+      if (primaVolta || nuove.length) await KV.put(chiaveVisti, JSON.stringify(visti.slice(-300)));
+
+      const ultimaRec = recensioni[recensioni.length - 1];
+      report.push({
+        scheda: s.titolo,
+        nuove_inviate: nuove.length,
+        ultima_recensione: ultimaRec
+          ? `${ultimaRec.reviewer?.displayName} – ${new Date(ultimaRec.createTime).toLocaleString("it-IT", { timeZone: "Europe/Rome" })}`
+          : "nessuna",
+      });
+    } catch (e) {
+      // Un errore su una sede non blocca le altre: si riprova al giro successivo.
+      errori.push(`${s.titolo}: ${e.message}`);
+      report.push({ scheda: s.titolo, errore: e.message });
     }
-    // Prima esecuzione: segna solo il punto di partenza, senza ripubblicare le vecchie recensioni.
-    const piuRecente = recensioni.length ? recensioni[recensioni.length - 1].createTime : null;
-    if (piuRecente && (!ultima || piuRecente > ultima)) await env.RECENSIONI_STORICO.put(chiave, piuRecente);
-    report.push({ scheda: s.titolo, nuove_inviate: nuove.length, prima_esecuzione: !ultima });
   }
+  if (errori.length) throw Object.assign(new Error(errori.join(" | ")), { report });
   return { schede_trovate: schede.length, dettaglio: report };
 }
 
@@ -159,15 +197,20 @@ export default {
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(
       (async () => {
+        const KV = env.RECENSIONI_STORICO;
         // Finché l'account Google non è collegato non fa nulla (nessun avviso).
-        if (!(await env.RECENSIONI_STORICO.get("google_refresh_token"))) return;
+        if (!(await KV.get("google_refresh_token"))) return;
         try {
           await controllaRecensioni(env);
+          await KV.delete("errori_consecutivi");
         } catch (e) {
-          // Avvisa nella chat di prova al massimo una volta ogni 6 ore.
-          if (await env.RECENSIONI_STORICO.get("avviso_inviato")) return;
-          await env.RECENSIONI_STORICO.put("avviso_inviato", "1", { expirationTtl: 6 * 3600 });
-          await inviaTelegram(env, `⚠️ Bot recensioni: ${esc(e.message)}`, true).catch(() => {});
+          // Google ogni tanto è irraggiungibile per qualche minuto: si riprova ogni 30 minuti
+          // e si avvisa solo se il problema dura da circa 2 ore, al massimo una volta ogni 6 ore.
+          const n = parseInt((await KV.get("errori_consecutivi")) || "0", 10) + 1;
+          await KV.put("errori_consecutivi", String(n));
+          if (n < 4 || (await KV.get("avviso_inviato"))) return;
+          await KV.put("avviso_inviato", "1", { expirationTtl: 6 * 3600 });
+          await inviaTelegram(env, `⚠️ Bot recensioni: da circa 2 ore non riesco a leggere le recensioni. ${esc(e.message)}`, true).catch(() => {});
         }
       })()
     );
@@ -260,7 +303,11 @@ export default {
       }
       if (url.pathname === "/controlla") {
         if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
-        return json(await controllaRecensioni(env));
+        try {
+          return json(await controllaRecensioni(env));
+        } catch (e) {
+          return json({ errore: e.message, dettaglio: e.report }, 500);
+        }
       }
 
       return json({ ok: true, servizio: "recensioni" });
