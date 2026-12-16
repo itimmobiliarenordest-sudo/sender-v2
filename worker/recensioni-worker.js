@@ -23,7 +23,7 @@ const EMOJIS = {
   1: ["🆘", "❗", "🤬", "😡", "🙈", "🚨", "💩"],
 };
 const STELLE = { ONE: 1, TWO: 2, THREE: 3, FOUR: 4, FIVE: 5 };
-const SCOPE = "https://www.googleapis.com/auth/business.manage";
+const SCOPE = "https://www.googleapis.com/auth/business.manage https://www.googleapis.com/auth/spreadsheets";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -125,17 +125,111 @@ async function trovaSchede(token) {
   return out;
 }
 
-async function controllaRecensioni(env) {
+// L'elenco delle sedi cambia di rado: lo si tiene in memoria per 24 ore.
+async function elencoSchede(env, token) {
   const KV = env.RECENSIONI_STORICO;
-  const token = await tokenGoogle(env);
-  // L'elenco delle sedi cambia di rado: lo si tiene in memoria per 24 ore.
   let schede = JSON.parse((await KV.get("schede_cache")) || "null");
   if (!schede || !schede.length) {
     schede = await trovaSchede(token);
     await KV.put("schede_cache", JSON.stringify(schede), { expirationTtl: 24 * 3600 });
   }
+  return schede;
+}
+
+// ---------- Foglio Google ----------
+
+const dataIT = (iso) => new Date(iso).toLocaleDateString("it-IT", { timeZone: "Europe/Rome" });
+const rigaFoglio = (s, r) => [`Gabetti ${s.sede}`, dataIT(r.createTime), r.reviewer?.displayName || "Anonimo", STELLE[r.starRating] || ""];
+
+async function gsend(method, url, token, body) {
+  for (let tentativo = 1; tentativo <= 3; tentativo++) {
+    const r = await fetch(url, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.ok) return d;
+    const err = new Error(`Google Sheets ${r.status}: ${JSON.stringify(d.error || d)}`);
+    if (r.status < 500 && r.status !== 429) throw err;
+    if (tentativo === 3) throw err;
+    await new Promise((ok) => setTimeout(ok, 2000 * tentativo));
+  }
+}
+
+async function tutteLeRecensioni(token, s) {
+  const out = [];
+  let pageToken = "";
+  do {
+    const d = await gget(
+      `https://mybusiness.googleapis.com/v4/${s.account}/${s.location}/reviews?pageSize=50&orderBy=updateTime%20desc` +
+        (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""),
+      token
+    );
+    out.push(...(d.reviews || []));
+    pageToken = d.nextPageToken || "";
+  } while (pageToken);
+  return out;
+}
+
+// Crea il foglio "Recensioni Gabetti" e ci scrive tutte le recensioni esistenti.
+async function creaFoglio(env) {
+  const KV = env.RECENSIONI_STORICO;
+  const token = await tokenGoogle(env);
+  const schede = await elencoSchede(env, token);
+  const tutte = [];
+  for (const s of schede) for (const r of await tutteLeRecensioni(token, s)) tutte.push({ s, r });
+  tutte.sort((a, b) => a.r.createTime.localeCompare(b.r.createTime));
+
+  const foglio = await gsend("POST", "https://sheets.googleapis.com/v4/spreadsheets", token, {
+    properties: { title: "Recensioni Gabetti", locale: "it_IT", timeZone: "Europe/Rome" },
+    sheets: [{ properties: { title: "Recensioni", gridProperties: { frozenRowCount: 1 } } }],
+  });
+  const id = foglio.spreadsheetId;
+  await gsend("PUT", `https://sheets.googleapis.com/v4/spreadsheets/${id}/values/Recensioni!A1?valueInputOption=USER_ENTERED`, token, {
+    values: [["Sede", "Data", "Nominativo", "Stelle"], ...tutte.map(({ s, r }) => rigaFoglio(s, r))],
+  });
+  await gsend("POST", `https://sheets.googleapis.com/v4/spreadsheets/${id}:batchUpdate`, token, {
+    requests: [
+      {
+        repeatCell: {
+          range: { sheetId: foglio.sheets[0].properties.sheetId, startRowIndex: 0, endRowIndex: 1 },
+          cell: { userEnteredFormat: { textFormat: { bold: true } } },
+          fields: "userEnteredFormat.textFormat.bold",
+        },
+      },
+      { autoResizeDimensions: { dimensions: { sheetId: foglio.sheets[0].properties.sheetId, dimension: "COLUMNS", startIndex: 0, endIndex: 4 } } },
+    ],
+  });
+  await KV.put("foglio_id", id);
+  await KV.delete("foglio_coda");
+  return { link: foglio.spreadsheetUrl, recensioni_scritte: tutte.length };
+}
+
+// Aggiunge al foglio le righe in coda; se Google non risponde restano in coda per il giro dopo.
+async function aggiornaFoglio(env, token, nuoveRighe) {
+  const KV = env.RECENSIONI_STORICO;
+  const id = await KV.get("foglio_id");
+  if (!id) return;
+  const coda = [...JSON.parse((await KV.get("foglio_coda")) || "[]"), ...nuoveRighe];
+  if (!coda.length) return;
+  await KV.put("foglio_coda", JSON.stringify(coda));
+  await gsend(
+    "POST",
+    `https://sheets.googleapis.com/v4/spreadsheets/${id}/values/Recensioni!A:D:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    token,
+    { values: coda }
+  );
+  await KV.delete("foglio_coda");
+}
+
+async function controllaRecensioni(env) {
+  const KV = env.RECENSIONI_STORICO;
+  const token = await tokenGoogle(env);
+  const schede = await elencoSchede(env, token);
   const report = [];
   const errori = [];
+  const righeFoglio = [];
 
   for (const s of schede) {
     try {
@@ -169,6 +263,7 @@ async function controllaRecensioni(env) {
           })
         );
         visti.push(r.reviewId);
+        righeFoglio.push(rigaFoglio(s, r));
         await KV.put(chiaveVisti, JSON.stringify(visti.slice(-300)));
       }
       if (primaVolta || nuove.length) await KV.put(chiaveVisti, JSON.stringify(visti.slice(-300)));
@@ -186,6 +281,11 @@ async function controllaRecensioni(env) {
       errori.push(`${s.titolo}: ${e.message}`);
       report.push({ scheda: s.titolo, errore: e.message });
     }
+  }
+  try {
+    await aggiornaFoglio(env, token, righeFoglio);
+  } catch (e) {
+    errori.push(`Foglio: ${e.message}`);
   }
   if (errori.length) throw Object.assign(new Error(errori.join(" | ")), { report });
   return { schede_trovate: schede.length, dettaglio: report };
@@ -296,6 +396,13 @@ export default {
           chat_trovate: Object.values(chat),
           nota: "Se la lista è vuota: scrivi 'ciao' al bot qui sopra in privato e un messaggio nel gruppo, poi ricarica.",
         });
+      }
+      if (url.pathname === "/crea-foglio") {
+        if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
+        const id = await env.RECENSIONI_STORICO.get("foglio_id");
+        if (id && url.searchParams.get("nuovo") !== "1")
+          return json({ gia_creato: `https://docs.google.com/spreadsheets/d/${id}`, nota: "Per crearne uno nuovo aggiungi &nuovo=1" });
+        return json(await creaFoglio(env));
       }
       if (url.pathname === "/schede") {
         if (!admin) return json({ errore: "chiave mancante o errata" }, 403);
