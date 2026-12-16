@@ -96,7 +96,7 @@ async function gget(url, token) {
     const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
     const d = await r.json().catch(() => ({}));
     if (r.ok) return d;
-    ultimoErrore = new Error(`Google ${r.status}: ${JSON.stringify(d.error || d)}`);
+    ultimoErrore = Object.assign(new Error(`Google ${r.status}: ${JSON.stringify(d.error || d)}`), { status: r.status });
     if (r.status < 500 && r.status !== 429) throw ultimoErrore;
     await new Promise((ok) => setTimeout(ok, 2000 * tentativo));
   }
@@ -157,15 +157,25 @@ async function gsend(method, url, token, body) {
   }
 }
 
-async function tutteLeRecensioni(token, s) {
-  const out = [];
-  let pageToken = "";
-  do {
-    const d = await gget(
+// Una scheda senza recensioni o non ancora attiva su Google può rispondere 404: la si tratta come "nessuna recensione".
+async function paginaRecensioni(token, s, pageToken = "") {
+  try {
+    return await gget(
       `https://mybusiness.googleapis.com/v4/${s.account}/${s.location}/reviews?pageSize=50&orderBy=updateTime%20desc` +
         (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ""),
       token
     );
+  } catch (e) {
+    if (e.status === 404) return { reviews: [], nonDisponibile: true };
+    throw e;
+  }
+}
+
+async function tutteLeRecensioni(token, s) {
+  const out = [];
+  let pageToken = "";
+  do {
+    const d = await paginaRecensioni(token, s, pageToken);
     out.push(...(d.reviews || []));
     pageToken = d.nextPageToken || "";
   } while (pageToken);
@@ -233,10 +243,7 @@ async function controllaRecensioni(env) {
 
   for (const s of schede) {
     try {
-      const d = await gget(
-        `https://mybusiness.googleapis.com/v4/${s.account}/${s.location}/reviews?pageSize=50&orderBy=updateTime%20desc`,
-        token
-      );
+      const d = await paginaRecensioni(token, s);
       const recensioni = (d.reviews || []).sort((x, y) => x.createTime.localeCompare(y.createTime));
 
       // Si ricordano gli ID delle recensioni già viste (non solo la data): così una recensione
@@ -274,7 +281,9 @@ async function controllaRecensioni(env) {
         nuove_inviate: nuove.length,
         ultima_recensione: ultimaRec
           ? `${ultimaRec.reviewer?.displayName} – ${new Date(ultimaRec.createTime).toLocaleString("it-IT", { timeZone: "Europe/Rome" })}`
-          : "nessuna",
+          : d.nonDisponibile
+            ? "nessuna (Google non restituisce recensioni per questa scheda)"
+            : "nessuna",
       });
     } catch (e) {
       // Un errore su una sede non blocca le altre: si riprova al giro successivo.
